@@ -8,7 +8,7 @@ mod plot;
 use clap::Parser;
 use ferrispice_circuit::{Circuit, Node};
 use ferrispice_mna::MnaSystem;
-use ferrispice_solver::{DcError, DcSolution, TransientError};
+use ferrispice_solver::{DcError, DcSolution, HbError, HbOptions, TransientError};
 use miette::{IntoDiagnostic, WrapErr};
 
 fn main() {
@@ -43,15 +43,32 @@ fn run(args: args::Args) -> miette::Result<()> {
     // repeated `.dc` records request the same single analysis
     let requests_dc = parsed.requests_dc();
     let transient = parsed.transient_request();
-    let requests_analysis = requests_dc || transient.is_some();
+    let hb = parsed.hb_request();
+    let requests_analysis = requests_dc || transient.is_some() || hb.is_some();
 
-    let transient_outputs = args.transient_outputs();
-    if transient.is_none() && !transient_outputs.is_empty() {
+    if args.harmonics == Some(0) {
+        return Err(miette::miette!(
+            help = "pass a positive integer such as `--harmonics 3` or `--harmonics 20`",
+            "{input_name}: --harmonics must be at least 1, found 0",
+        ));
+    }
+
+    let hb_options = args.hb_options();
+    if hb.is_none() && !hb_options.is_empty() {
+        return Err(miette::miette!(
+            help = "add `.hb frequency [harmonics]` to the netlist to run harmonic balance",
+            "{input_name}: {} require a harmonic balance analysis, but the netlist requests none",
+            hb_options.join(" and "),
+        ));
+    }
+
+    let waveform_outputs = args.waveform_outputs();
+    if transient.is_none() && !waveform_outputs.is_empty() {
         return Err(miette::miette!(
             help = "add `.tran tstop tstep` to the netlist to run a transient analysis",
             "{input_name}: {} writes transient waveforms, but the netlist requests no \
              transient analysis",
-            transient_outputs.join(" and "),
+            waveform_outputs.join(" and "),
         ));
     }
 
@@ -72,12 +89,17 @@ fn run(args: args::Args) -> miette::Result<()> {
             output::print_mna(&circuit, &system)?;
         }
 
-        // a nonlinear circuit's Jacobian is factored once the solve converges
+        // a nonlinear circuit's Jacobian is factored once an operating-point solve converges
         if args.dump_lu {
             if system.is_linear() {
                 output::print_lu(&circuit, &system)?;
-            } else if !requests_analysis {
-                output::print_no_jacobian("no analysis was requested")?;
+            } else if !requests_dc && transient.is_none() {
+                let reason = if hb.is_some() {
+                    "only harmonic balance was requested"
+                } else {
+                    "no analysis was requested"
+                };
+                output::print_no_jacobian(reason)?;
             }
         }
 
@@ -146,6 +168,43 @@ fn run(args: args::Args) -> miette::Result<()> {
         }
 
         output::print_transient(&circuit, &solution, stop, step, &written)?;
+    }
+
+    if let Some((frequency, netlist_harmonics)) = hb {
+        let harmonics = args.harmonics.unwrap_or(netlist_harmonics);
+        let hb_system = match ferrispice_solver::assemble_hb(&circuit, frequency, harmonics) {
+            Ok(hb_system) => hb_system,
+            Err(error) => return Err(diagnostics::hb(error, &circuit, input_name, text)),
+        };
+
+        // dump Ḡ, C̄, Ω̄, B̄ before solving so they stay visible if solving fails
+        if args.dump_hb {
+            output::print_hb_system(&hb_system)?;
+        }
+
+        let solution =
+            match ferrispice_solver::solve_hb_system(&circuit, &hb_system, &HbOptions::default()) {
+                Ok(solution) => solution,
+                Err(error) => {
+                    if args.trace_newton
+                        && !requests_dc
+                        && transient.is_none()
+                        && let HbError::SourceStepping(failure) = &error
+                    {
+                        output::print_failed_hb_trace(&hb_system, failure)?;
+                    }
+                    return Err(diagnostics::hb(error, &circuit, input_name, text));
+                }
+            };
+
+        if args.trace_newton && !requests_dc && transient.is_none() {
+            output::print_hb_trace(&solution)?;
+        }
+        if args.dump_hb {
+            output::print_hb_solution_dump(&hb_system, &solution)?;
+        }
+
+        output::print_hb(&circuit, &solution, &[])?;
     }
 
     Ok(())

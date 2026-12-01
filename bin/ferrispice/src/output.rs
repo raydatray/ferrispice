@@ -3,8 +3,8 @@ use std::path::Path;
 use ferrispice_circuit::{Circuit, ElementKind, Waveform};
 use ferrispice_mna::{MnaSystem, NonlinearDevice, TermSign, UnknownKind, UnknownLayout};
 use ferrispice_solver::{
-    DcMethod, DcSolution, NewtonError, NewtonIteration, NewtonSolution, SourceSteppingFailure,
-    StepAttempt, TransientSolution,
+    DcMethod, DcSolution, HbMethod, HbSolution, HbSystem, NewtonError, NewtonIteration,
+    NewtonSolution, SourceSteppingFailure, StepAttempt, TransientSolution,
 };
 use miette::{IntoDiagnostic, WrapErr};
 use nalgebra::{DMatrix, DVector};
@@ -36,8 +36,8 @@ pub(crate) fn print_validation(circuit: &Circuit, layout: &UnknownLayout) {
         layout.len(),
     );
     println!(
-        "no analysis requested; add .dc to run DC analysis or .tran tstop tstep to run a \
-         transient analysis"
+        "no analysis requested; add .dc for DC, .tran tstop tstep for transient, or \
+         .hb frequency [harmonics] for harmonic balance"
     );
 }
 
@@ -191,6 +191,337 @@ pub(crate) fn print_transient(
     }
 
     print_panel("transient analysis (backward Euler)", &lines.join("\n"))
+}
+
+/// a harmonic balance summary: fundamental frequency, harmonic count, solver
+/// statistics, DC / |H1| / min / max per unknown, and written files
+pub(crate) fn print_hb(
+    circuit: &Circuit,
+    solution: &HbSolution,
+    written: &[&Path],
+) -> miette::Result<()> {
+    let plural =
+        |count: usize, word: &str| format!("{count} {word}{}", if count == 1 { "" } else { "s" });
+
+    let mut lines = vec![
+        circuit.title().to_owned(),
+        String::new(),
+        format!(
+            "f0 = {} (T = {}), {}, {}",
+            frequency_text(solution.frequency()),
+            seconds(solution.period()),
+            plural(solution.harmonics(), "harmonic"),
+            plural(solution.times().len(), "time sample"),
+        ),
+    ];
+
+    lines.push(match solution.method() {
+        HbMethod::Linear => format!(
+            "linear: {} decoupled harmonic blocks",
+            solution.harmonics() + 1
+        ),
+        HbMethod::Newton(_) => format!(
+            "converged in {}",
+            plural(solution.newton_iterations(), "Newton iteration")
+        ),
+        HbMethod::SourceStepping { stepping, .. } => format!(
+            "converged with source stepping: {} accepted, {} rejected, {}",
+            plural(stepping.accepted().count(), "step"),
+            stepping.rejected(),
+            plural(solution.newton_iterations(), "Newton iteration"),
+        ),
+    });
+
+    let rows: Vec<[String; 5]> = solution
+        .columns()
+        .enumerate()
+        .map(|(index, (unknown, values))| {
+            let unit = match unknown.kind {
+                UnknownKind::NodeVoltage(_) => "V",
+                UnknownKind::BranchCurrent(_) => "A",
+            };
+            let spectrum = solution.unknown_spectrum(index);
+            let h1 = spectrum
+                .harmonics
+                .first()
+                .map_or(0.0, |component| component.magnitude);
+            let minimum = values.iter().copied().fold(f64::INFINITY, f64::min);
+            let maximum = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            [
+                unknown.label.clone(),
+                format!("{} {unit}", number(spectrum.dc)),
+                format!("{} {unit}", number(h1)),
+                format!("{} {unit}", number(minimum)),
+                format!("{} {unit}", number(maximum)),
+            ]
+        })
+        .collect();
+
+    if !rows.is_empty() {
+        let header = [
+            String::new(),
+            "DC".to_owned(),
+            "|H1|".to_owned(),
+            "min".to_owned(),
+            "max".to_owned(),
+        ];
+        let widths: Vec<_> = (0..5)
+            .map(|column| {
+                rows.iter()
+                    .chain([&header])
+                    .map(|row| text_width(&row[column]))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        lines.push(String::new());
+        for row in [&header].into_iter().chain(&rows) {
+            let cells: Vec<_> = row
+                .iter()
+                .enumerate()
+                .map(|(column, cell)| {
+                    let padding = " ".repeat(widths[column] - text_width(cell));
+                    if column == 0 {
+                        format!("{cell}{padding}")
+                    } else {
+                        format!("{padding}{cell}")
+                    }
+                })
+                .collect();
+            lines.push(cells.join("  ").trim_end().to_owned());
+        }
+    }
+
+    if !written.is_empty() {
+        lines.push(String::new());
+        lines.extend(
+            written
+                .iter()
+                .map(|path| format!("wrote {}", path.display())),
+        );
+    }
+
+    print_panel("harmonic balance analysis", &lines.join("\n"))
+}
+
+/// print `Ḡ`, `C̄`, `Ω̄`, `B̄`, and the harmonic unknown ordering `X̄` before solving
+pub(crate) fn print_hb_system(hb: &HbSystem) -> miette::Result<()> {
+    let labels = hb.labels();
+
+    let mut unknowns = vec!["unknowns X̄:".to_owned()];
+    for (index, label) in labels.iter().enumerate() {
+        unknowns.push(format!("  [{index}] {label}"));
+    }
+
+    let b_bar = DMatrix::from_column_slice(hb.b_bar.len(), 1, hb.b_bar.as_slice());
+    let equation = if hb.is_linear() {
+        "Ḡ X̄ + Ω̄ C̄ X̄ = B̄"
+    } else {
+        "Ḡ X̄ + Ω̄ C̄ X̄ + F̄(X̄) = B̄"
+    };
+
+    let sections = [
+        format!(
+            "{equation}  (f0 = {}, H = {}, N = {})",
+            frequency_text(hb.frequency),
+            hb.harmonics,
+            hb.samples()
+        ),
+        unknowns.join("\n"),
+        format_matrix("Ḡ", &hb.g_bar, &labels, &labels),
+        format_matrix("C̄", &hb.c_bar, &labels, &labels),
+        format_matrix("Ω̄", &hb.omega_bar, &labels, &labels),
+        format_matrix("B̄", &b_bar, &labels, &["B̄".to_owned()]),
+    ];
+
+    print_panel("Harmonic balance system", &sections.join("\n\n"))
+}
+
+/// print solved `X̄` (and `F̄(X̄*)` for nonlinear circuits) for `--dump-hb`
+pub(crate) fn print_hb_solution_dump(hb: &HbSystem, solution: &HbSolution) -> miette::Result<()> {
+    let labels = hb.labels();
+    let x_bar = DMatrix::from_column_slice(solution.x_bar().len(), 1, solution.x_bar().as_slice());
+
+    let mut sections = vec![format_matrix("X̄*", &x_bar, &labels, &["X̄*".to_owned()])];
+    if !hb.is_linear() {
+        let f_bar = hb
+            .f_bar(solution.x_bar())
+            .into_diagnostic()
+            .wrap_err("could not evaluate F̄(X̄) at the harmonic balance solution")?;
+        let f_bar = DMatrix::from_column_slice(f_bar.len(), 1, f_bar.as_slice());
+        sections.push(format_matrix(
+            "F̄(X̄*)",
+            &f_bar,
+            &labels,
+            &["F̄(X̄*)".to_owned()],
+        ));
+    }
+
+    print_panel("Harmonic balance vectors", &sections.join("\n\n"))
+}
+
+/// Newton-Raphson progress for a solved harmonic balance run
+pub(crate) fn print_hb_trace(solution: &HbSolution) -> miette::Result<()> {
+    let labels = solution.x_bar_labels();
+    let body = match solution.method() {
+        HbMethod::Linear => "linear circuit: solved by decoupled harmonic blocks; \
+                             Newton-Raphson was not used"
+            .to_owned(),
+        HbMethod::Newton(newton) => [
+            "direct Newton on (Ḡ + Ω̄ C̄) X̄ + F̄(X̄) = B̄, from X̄ = 0: converged".to_owned(),
+            hb_newton_table(&labels, &newton.iterations),
+        ]
+        .join("\n"),
+        HbMethod::SourceStepping { direct, stepping } => [
+            hb_direct_failure(&labels, direct),
+            hb_stepping_section(&labels, &stepping.attempts),
+        ]
+        .join("\n\n"),
+    };
+
+    print_panel("Harmonic balance Newton trace", &body)
+}
+
+/// Newton-Raphson progress up to a failed harmonic balance solve
+pub(crate) fn print_failed_hb_trace(
+    hb: &HbSystem,
+    failure: &SourceSteppingFailure,
+) -> miette::Result<()> {
+    let labels = hb.labels();
+    let body = [
+        hb_direct_failure(&labels, &failure.direct),
+        hb_stepping_section(&labels, &failure.stepping.attempts),
+        format!(
+            "source stepping stopped: the step fell to {} with B̄ scaled by {}",
+            parameter(failure.stepping.step),
+            parameter(failure.stepping.reached),
+        ),
+    ]
+    .join("\n\n");
+
+    print_panel("Harmonic balance Newton trace", &body)
+}
+
+fn hb_direct_failure(labels: &[String], error: &NewtonError) -> String {
+    [
+        format!("direct Newton from X̄ = 0: failed\n  {error}"),
+        hb_newton_table(labels, &error.iterations),
+    ]
+    .join("\n")
+}
+
+fn hb_stepping_section(
+    labels: &[String],
+    attempts: &[StepAttempt<NewtonSolution, NewtonError>],
+) -> String {
+    let mut lines = vec![
+        "source stepping: solve (Ḡ + Ω̄ C̄) X̄ + F̄(X̄) = λ B̄, ramping λ from 0 to 1".to_owned(),
+        format!(
+            "  {:>7}  {:>21}  {:>10}  {:<8}  {:>10}",
+            "attempt", "λ from -> to", "step", "result", "iterations"
+        ),
+    ];
+
+    for (index, attempt) in attempts.iter().enumerate() {
+        let (result, iterations) = match &attempt.outcome {
+            Ok(solution) => ("accepted", solution.iterations.len()),
+            Err(error) => ("rejected", error.iterations.len()),
+        };
+        lines.push(format!(
+            "  {:>7}  {:>21}  {:>10}  {result:<8}  {iterations:>10}",
+            index + 1,
+            format!("{} -> {}", parameter(attempt.from), parameter(attempt.to)),
+            parameter(attempt.step()),
+        ));
+    }
+
+    for (index, attempt) in attempts.iter().enumerate() {
+        let (status, iterations) = match &attempt.outcome {
+            Ok(solution) => ("accepted".to_owned(), &solution.iterations),
+            Err(error) => (format!("rejected: {error}"), &error.iterations),
+        };
+        lines.push(String::new());
+        lines.push(format!(
+            "attempt {}, λ = {}: {status}",
+            index + 1,
+            parameter(attempt.to)
+        ));
+        lines.push(hb_newton_table(labels, iterations));
+    }
+
+    lines.join("\n")
+}
+
+fn hb_newton_table(labels: &[String], iterations: &[NewtonIteration]) -> String {
+    if iterations.is_empty() {
+        return "  (no completed iterations)".to_owned();
+    }
+
+    let header = ["iter", "Φ in", "max ΔX̄", "component", "Φ out"].map(str::to_owned);
+    let rows: Vec<[String; 5]> = iterations
+        .iter()
+        .enumerate()
+        .map(|(index, iteration)| {
+            let (change, label) = iteration.worst_unknown.map_or((String::new(), "-"), |idx| {
+                (
+                    format!("{:.3e}", iteration.delta[idx]),
+                    labels.get(idx).map_or("-", String::as_str),
+                )
+            });
+            [
+                (index + 1).to_string(),
+                format!("{:.3e}", iteration.residual_in),
+                change,
+                label.to_owned(),
+                format!("{:.3e}", iteration.residual),
+            ]
+        })
+        .collect();
+
+    let widths: Vec<_> = (0..5)
+        .map(|column| {
+            rows.iter()
+                .map(|row| text_width(&row[column]))
+                .chain([text_width(&header[column])])
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+
+    let format_row = |row: &[String; 5]| {
+        let cells: Vec<_> = row
+            .iter()
+            .enumerate()
+            .map(|(column, cell)| {
+                let padding = " ".repeat(widths[column] - text_width(cell));
+                if column == 3 {
+                    format!("{cell}{padding}")
+                } else {
+                    format!("{padding}{cell}")
+                }
+            })
+            .collect();
+        format!("  {}", cells.join("  ").trim_end())
+    };
+
+    let mut lines = vec![format_row(&header)];
+    lines.extend(rows.iter().map(format_row));
+    lines.join("\n")
+}
+
+/// a frequency in Hz, with a prefix for readable kHz/MHz/GHz output
+fn frequency_text(value: f64) -> String {
+    let magnitude = value.abs();
+    let (scale, unit) = if magnitude >= 1e9 {
+        (1e-9, "GHz")
+    } else if magnitude >= 1e6 {
+        (1e-6, "MHz")
+    } else if magnitude >= 1e3 {
+        (1e-3, "kHz")
+    } else {
+        (1.0, "Hz")
+    };
+    format!("{} {unit}", number(value * scale))
 }
 
 /// a time in seconds, with a prefix that keeps small steps readable

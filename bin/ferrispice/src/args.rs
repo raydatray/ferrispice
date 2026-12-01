@@ -14,6 +14,10 @@ use clap::Parser;
         Euler from the DC operating point, and prints a summary; --csv and \
         --plot write the waveforms. Note the argument order: the stop time \
         comes first, the reverse of standard SPICE's .tran tstep tstop.\n\n\
+        A .hb frequency [harmonics] record requests a harmonic balance analysis \
+        in the real Fourier basis (default 3 harmonics); --harmonics overrides \
+        the harmonic count, --dump-hb prints Ḡ, C̄, Ω̄, B̄, X̄, and F̄(X̄*), and \
+        --csv / --plot export the periodic waveform.\n\n\
         Positive current flows from an element's first terminal to its second."
 )]
 pub(crate) struct Args {
@@ -26,6 +30,16 @@ pub(crate) struct Args {
     #[arg(long)]
     pub dump_mna: bool,
 
+    /// print the harmonic balance system Ḡ, C̄, Ω̄, B̄, and the solved vectors
+    /// X̄ and F̄(X̄*); needs .hb in the netlist
+    #[arg(long)]
+    pub dump_hb: bool,
+
+    /// override the harmonic count H of a .hb analysis (must be at least 1);
+    /// needs .hb in the netlist
+    #[arg(long, value_name = "count")]
+    pub harmonics: Option<usize>,
+
     /// print the LU factors L, U and row-permutation matrix P for G, or for the
     /// Jacobian J at the operating point of a nonlinear circuit
     #[arg(long)]
@@ -35,13 +49,13 @@ pub(crate) struct Args {
     #[arg(long)]
     pub trace_newton: bool,
 
-    /// write every unknown at every transient time point to a CSV file;
-    /// needs .tran in the netlist
+    /// write every unknown at every time point to a CSV file;
+    /// needs .tran or .hb in the netlist
     #[arg(long, value_name = "path")]
     pub csv: Option<PathBuf>,
 
-    /// plot node voltages against time to an SVG file; needs .tran in the
-    /// netlist
+    /// plot node voltages against time to an SVG file; needs .tran or .hb in
+    /// the netlist
     #[arg(long, value_name = "path")]
     pub plot: Option<PathBuf>,
 
@@ -51,14 +65,26 @@ pub(crate) struct Args {
 }
 
 impl Args {
-    /// the options that only a transient analysis can satisfy
-    pub(crate) fn transient_outputs(&self) -> Vec<&'static str> {
+    /// the options that write time-domain waveforms (`.tran` or `.hb`)
+    pub(crate) fn waveform_outputs(&self) -> Vec<&'static str> {
         let mut flags = Vec::new();
         if self.csv.is_some() {
             flags.push("--csv");
         }
         if self.plot.is_some() {
             flags.push("--plot");
+        }
+        flags
+    }
+
+    /// the options that only a `.hb` analysis can satisfy
+    pub(crate) fn hb_options(&self) -> Vec<&'static str> {
+        let mut flags = Vec::new();
+        if self.dump_hb {
+            flags.push("--dump-hb");
+        }
+        if self.harmonics.is_some() {
+            flags.push("--harmonics");
         }
         flags
     }
@@ -107,12 +133,12 @@ mod tests {
     fn csv_takes_a_path() {
         let args = parse_strs(&["a.cir", "--csv", "out/hwr.csv"]).unwrap();
         assert_eq!(args.csv, Some(PathBuf::from("out/hwr.csv")));
-        assert_eq!(args.transient_outputs(), ["--csv"]);
+        assert_eq!(args.waveform_outputs(), ["--csv"]);
         assert!(parse_strs(&["a.cir", "--csv"]).is_err());
         assert!(
             parse_strs(&["a.cir"])
                 .unwrap()
-                .transient_outputs()
+                .waveform_outputs()
                 .is_empty()
         );
     }
@@ -125,13 +151,24 @@ mod tests {
             args.plot_nodes,
             Some(vec!["n1".to_owned(), "n2".to_owned()])
         );
-        assert_eq!(args.transient_outputs(), ["--plot"]);
+        assert_eq!(args.waveform_outputs(), ["--plot"]);
 
         let args = parse_strs(&["a.cir", "--csv", "a.csv", "--plot", "a.svg"]).unwrap();
-        assert_eq!(args.transient_outputs(), ["--csv", "--plot"]);
+        assert_eq!(args.waveform_outputs(), ["--csv", "--plot"]);
         assert!(args.plot_nodes.is_none());
 
         assert!(parse_strs(&["a.cir", "--plot-nodes", "n1"]).is_err());
+    }
+
+    #[test]
+    fn hb_flags_parse_independently() {
+        let args = parse_strs(&["a.cir", "--dump-hb", "--harmonics", "20"]).unwrap();
+        assert!(args.dump_hb);
+        assert_eq!(args.harmonics, Some(20));
+        assert_eq!(args.hb_options(), ["--dump-hb", "--harmonics"]);
+
+        assert!(parse_strs(&["a.cir", "--harmonics"]).is_err());
+        assert!(parse_strs(&["a.cir", "--harmonics", "-1"]).is_err());
     }
 
     #[test]

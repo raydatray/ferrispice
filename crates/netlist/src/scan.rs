@@ -12,6 +12,8 @@ pub(crate) enum RawRecord<'a> {
     Dc(NetlistPosition, ByteSpan),
     /// `.tran tstop tstep`, with its tokens so values keep their spans
     Tran(NetlistPosition, ByteSpan, Vec<Token<'a>>),
+    /// `.hb frequency [harmonics]`, with its tokens so values keep their spans
+    Hb(NetlistPosition, ByteSpan, Vec<Token<'a>>),
     Element(RawElement<'a>),
 }
 
@@ -101,6 +103,14 @@ fn parse_record<'a>(
         ".tran" => {
             require_fields(&tokens, 3, ".tran tstop tstep")?;
             Ok(Some(RawRecord::Tran(
+                first.location,
+                record_byte_span(&tokens),
+                tokens,
+            )))
+        }
+        ".hb" => {
+            require_field_range(&tokens, 2, 3, ".hb frequency [harmonics]")?;
+            Ok(Some(RawRecord::Hb(
                 first.location,
                 record_byte_span(&tokens),
                 tokens,

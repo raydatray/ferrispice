@@ -125,13 +125,21 @@ fn run(args: args::Args) -> miette::Result<()> {
 
         let mut written = Vec::new();
         if let Some(path) = &args.csv {
-            csv::write_csv(path, &solution)
+            let columns: Vec<_> = solution.columns().collect();
+            csv::write_csv(path, solution.times(), &columns)
                 .into_diagnostic()
                 .wrap_err_with(|| format!("could not write CSV {:?}", path.display()))?;
             written.push(path.as_path());
         }
         if let Some(path) = &args.plot {
-            plot::write_svg(path, circuit.title(), &solution, &plotted)
+            let times = solution.times();
+            let series = build_plot_series(times, &plotted, |id| {
+                solution
+                    .node_voltage(id)
+                    .expect("plotted nodes belong to the solved circuit")
+            });
+            let x_max = times.last().copied().unwrap_or(0.0);
+            plot::write_svg(path, circuit.title(), x_max, &series)
                 .map_err(|error| miette::miette!("{error}"))
                 .wrap_err_with(|| format!("could not write plot {:?}", path.display()))?;
             written.push(path.as_path());
@@ -141,6 +149,20 @@ fn run(args: args::Args) -> miette::Result<()> {
     }
 
     Ok(())
+}
+
+fn build_plot_series<'a>(
+    times: &[f64],
+    nodes: &[&'a Node],
+    mut voltages: impl FnMut(ferrispice_circuit::NodeId) -> Vec<f64>,
+) -> Vec<(&'a str, Vec<(f64, f64)>)> {
+    nodes
+        .iter()
+        .map(|node| {
+            let points = times.iter().copied().zip(voltages(node.id)).collect();
+            (node.name.as_str(), points)
+        })
+        .collect()
 }
 
 /// the nodes named by `--plot-nodes`, or every non-ground node

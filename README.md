@@ -21,6 +21,8 @@ cargo run -- examples/diode.cir --trace-newton
 cargo run -- examples/diode.cir --dump-mna --trace-newton --dump-lu
 cargo run -- examples/half-wave-rectifier.cir --csv out/hwr.csv --plot out/hwr.svg
 cargo run -- examples/half-wave-rectifier.cir --plot out/hwr.svg --plot-nodes n2
+cargo run -- examples/diode-rc-hb.cir --csv out/d4.csv --plot out/d4.svg
+cargo run -- examples/diode-rc-hb.cir --harmonics 3 --dump-hb
 cargo run -- --help
 ```
 
@@ -59,6 +61,8 @@ cargo run -- examples/diode-mixed.cir
 cargo run -- examples/half-wave-rectifier.cir
 cargo run -- examples/rc-lowpass.cir
 cargo run -- examples/rl-cos.cir
+cargo run -- examples/diode-rc-hb.cir
+cargo run -- examples/rc-hb.cir
 ```
 
 ### `--dump-mna` 
@@ -146,6 +150,11 @@ frequency must be positive. DC analysis uses a source's value at `t = 0`
 - `.tran tstop tstep` runs from 0 to `tstop` with step `tstep`; both must be
 positive with `tstep <= tstop`, and a final partial step lands exactly on
 `tstop`
+- `.hb frequency [harmonics]` runs harmonic balance at fundamental `frequency`
+with `harmonics` above DC (default 3); `--harmonics <count>` overrides `H` and
+`--dump-hb` prints `Ḡ`, `C̄`, `Ω̄`, `B̄`, `X̄*`, and `F̄(X̄*)`
+- diodes accept optional `Is` and `Vt` parameters: `D1 anode cathode [Is [Vt]]`
+(defaults remain `Is = 1e-15 A`, `Vt = 0.025 V`)
 
 ## equations
 

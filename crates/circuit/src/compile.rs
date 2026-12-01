@@ -5,8 +5,8 @@ use ferrispice_netlist::{Analysis, ParsedElement, ParsedKind, ParsedNetlist, Par
 use crate::model::name_key;
 use crate::{
     Circuit, CircuitError, DEFAULT_SATURATION_CURRENT, DEFAULT_THERMAL_VOLTAGE, Element,
-    ElementError, ElementErrorKind, ElementId, ElementKind, GROUND, Node, NodeId,
-    TransientRequestError, TransientRequestErrorKind, Waveform,
+    ElementError, ElementErrorKind, ElementId, ElementKind, GROUND, HbRequestError,
+    HbRequestErrorKind, Node, NodeId, TransientRequestError, TransientRequestErrorKind, Waveform,
 };
 
 /// resolve names and validate parameters without allocating any matrix indices
@@ -21,6 +21,7 @@ pub fn compile(parsed: &ParsedNetlist) -> Result<Circuit, CircuitError> {
     let _span = tracing::debug_span!("compile_circuit", elements = parsed.elements.len()).entered();
 
     validate_transient(parsed)?;
+    validate_hb(parsed)?;
 
     let registry = Registry::build(parsed)?;
     let elements = parsed
@@ -236,9 +237,12 @@ fn resolve_kind(element: &ParsedElement, registry: &Registry) -> Result<ElementK
             control: registry.controller_id(element, control)?,
             gain: *gain,
         },
-        ParsedKind::Diode { .. } => ElementKind::Diode {
-            saturation_current: DEFAULT_SATURATION_CURRENT,
-            thermal_voltage: DEFAULT_THERMAL_VOLTAGE,
+        ParsedKind::Diode {
+            saturation_current,
+            thermal_voltage,
+        } => ElementKind::Diode {
+            saturation_current: saturation_current.unwrap_or(DEFAULT_SATURATION_CURRENT),
+            thermal_voltage: thermal_voltage.unwrap_or(DEFAULT_THERMAL_VOLTAGE),
         },
     })
 }
@@ -280,6 +284,34 @@ fn validate_transient(parsed: &ParsedNetlist) -> Result<(), TransientRequestErro
         };
 
         return Err(TransientRequestError {
+            location: request.location,
+            span: request.span,
+            kind,
+        });
+    }
+
+    Ok(())
+}
+
+fn validate_hb(parsed: &ParsedNetlist) -> Result<(), HbRequestError> {
+    for request in &parsed.analyses {
+        let Analysis::Hb {
+            frequency,
+            harmonics,
+        } = request.kind
+        else {
+            continue;
+        };
+
+        let kind = if !frequency.is_finite() || frequency <= 0.0 {
+            HbRequestErrorKind::NonPositiveFrequency { frequency }
+        } else if harmonics == 0 {
+            HbRequestErrorKind::ZeroHarmonics
+        } else {
+            continue;
+        };
+
+        return Err(HbRequestError {
             location: request.location,
             span: request.span,
             kind,
@@ -333,8 +365,13 @@ fn validate_parameters(element: &ParsedElement, kind: &ElementKind) -> Result<()
         ElementKind::Ccvs {
             transresistance, ..
         } => finite(element, "transresistance", transresistance)?,
-        // diode parameters are fixed positive constants, not netlist values
-        ElementKind::Diode { .. } => {}
+        ElementKind::Diode {
+            saturation_current,
+            thermal_voltage,
+        } => {
+            positive(element, "diode saturation current", saturation_current)?;
+            positive(element, "diode thermal voltage", thermal_voltage)?;
+        }
     }
     Ok(())
 }
@@ -369,6 +406,21 @@ fn finite(
         return Err(error(
             element,
             ElementErrorKind::NonFiniteParameter { parameter, value },
+        ));
+    }
+    Ok(())
+}
+
+fn positive(
+    element: &ParsedElement,
+    parameter: &'static str,
+    value: f64,
+) -> Result<(), ElementError> {
+    finite(element, parameter, value)?;
+    if value <= 0.0 {
+        return Err(error(
+            element,
+            ElementErrorKind::NonPositiveParameter { parameter, value },
         ));
     }
     Ok(())

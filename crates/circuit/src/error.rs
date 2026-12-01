@@ -11,6 +11,27 @@ pub enum CircuitError {
 
     #[error(transparent)]
     Transient(#[from] TransientRequestError),
+
+    #[error(transparent)]
+    HarmonicBalance(#[from] HbRequestError),
+}
+
+/// a `.hb` request whose frequency or harmonic count cannot describe a simulation
+#[derive(Clone, Debug, Error, PartialEq)]
+#[error("{location}: .hb: {kind}")]
+pub struct HbRequestError {
+    pub location: NetlistPosition,
+    pub span: ByteSpan,
+    pub kind: HbRequestErrorKind,
+}
+
+#[derive(Clone, Debug, Error, PartialEq)]
+pub enum HbRequestErrorKind {
+    #[error("fundamental frequency must be positive and finite, found {frequency}")]
+    NonPositiveFrequency { frequency: f64 },
+
+    #[error("harmonic count must be at least 1, found 0")]
+    ZeroHarmonics,
 }
 
 /// a `.tran` request whose times cannot describe a simulation

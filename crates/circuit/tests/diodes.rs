@@ -73,3 +73,41 @@ fn diodes_cannot_control_current_controlled_sources() {
         assert_eq!(error.location, NetlistPosition::new(2, 1));
     }
 }
+
+#[test]
+fn explicit_diode_parameters_override_defaults_and_must_be_positive() {
+    let circuit =
+        compile(&parse("Diode params\nD1 a 0 1e-14\nD2 a 0 2e-14 30m\n.end").unwrap()).unwrap();
+
+    assert_eq!(
+        circuit.elements()[0].kind,
+        ElementKind::Diode {
+            saturation_current: 1e-14,
+            thermal_voltage: DEFAULT_THERMAL_VOLTAGE,
+        }
+    );
+    assert_eq!(
+        circuit.elements()[1].kind,
+        ElementKind::Diode {
+            saturation_current: 2e-14,
+            thermal_voltage: 0.03,
+        }
+    );
+
+    for (record, parameter, value) in [
+        ("D1 a 0 0", "diode saturation current", 0.0),
+        ("D1 a 0 -1e-14", "diode saturation current", -1e-14),
+        ("D1 a 0 1e-14 0", "diode thermal voltage", 0.0),
+        ("D1 a 0 1e-14 -0.025", "diode thermal voltage", -0.025),
+    ] {
+        let text = format!("Bad diode\n{record}\n.end");
+        let CircuitError::Element(error) = compile(&parse(&text).unwrap()).unwrap_err() else {
+            panic!("{record}: expected an element error");
+        };
+
+        assert_eq!(
+            error.kind,
+            ElementErrorKind::NonPositiveParameter { parameter, value }
+        );
+    }
+}

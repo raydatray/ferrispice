@@ -1,14 +1,17 @@
 use std::f64::consts::TAU;
 
 use ferrispice_circuit::{Circuit, ElementId, ElementKind, NodeId, Waveform};
-use ferrispice_mna::{AssemblyError, MnaSystem, Unknown, UnknownLayout, assemble};
+use ferrispice_mna::{
+    AssemblyError, DeviceError, MnaSystem, Unknown, UnknownKind, UnknownLayout, assemble,
+};
 use nalgebra::{DMatrix, DVector};
 use thiserror::Error;
 
 use crate::dc::element_current as dc_element_current;
+use crate::newton::solve_newton_system;
 use crate::{
-    NewtonError, NewtonOptions, NewtonSolution, SolveError, SourceSteppingFailure, SteppingOutcome,
-    solve_linear,
+    NewtonError, NewtonOptions, NewtonSolution, SOURCE_STEPPING, SolveError, SourceSteppingFailure,
+    SteppingOutcome, advance, solve_linear,
 };
 
 /// relative tolerance for checking whether a source frequency is an integer
@@ -208,6 +211,70 @@ impl HbSystem {
         }
 
         states
+    }
+
+    /// `F̄(X̄) = Γ̄ f(Γ̄⁻¹ X̄)`
+    pub fn f_bar(&self, x_bar: &DVector<f64>) -> Result<DVector<f64>, DeviceError> {
+        let unknowns = self.layout.len();
+        let n = self.samples();
+        let states = self.to_time_domain(x_bar);
+
+        let mut f_time = Vec::with_capacity(n);
+        for state in &states {
+            f_time.push(self.system.f(state)?);
+        }
+
+        let mut f_bar = DVector::zeros(unknowns * n);
+        let mut column = DVector::zeros(n);
+        for unknown in 0..unknowns {
+            for (slot, f_n) in column.iter_mut().zip(&f_time) {
+                *slot = f_n[unknown];
+            }
+            let freq = &self.gamma * &column;
+            f_bar.rows_mut(unknown * n, n).copy_from(&freq);
+        }
+
+        Ok(f_bar)
+    }
+
+    /// analytic frequency-domain Jacobian `∂F̄/∂X̄ = Γ̄ (∂f/∂x) Γ̄⁻¹`
+    pub fn df_bar_dx_bar(&self, x_bar: &DVector<f64>) -> Result<DMatrix<f64>, DeviceError> {
+        let unknowns = self.layout.len();
+        let n = self.samples();
+        let dim = unknowns * n;
+        let states = self.to_time_domain(x_bar);
+
+        let mut df_time = Vec::with_capacity(n);
+        for state in &states {
+            df_time.push(self.system.df_dx(state)?);
+        }
+
+        let mut jacobian = DMatrix::zeros(dim, dim);
+        let mut scaled = DMatrix::zeros(n, n);
+
+        for row in 0..unknowns {
+            for col in 0..unknowns {
+                let any_nonzero = df_time.iter().any(|mat| mat[(row, col)] != 0.0);
+                if !any_nonzero {
+                    continue;
+                }
+
+                // `scaled = diag(g_{row,col}(t_0..t_{N-1})) * Γ⁻¹`
+                for sample in 0..n {
+                    let g = df_time[sample][(row, col)];
+                    for coeff in 0..n {
+                        scaled[(sample, coeff)] = g * self.gamma_inv[(sample, coeff)];
+                    }
+                }
+
+                let block = &self.gamma * &scaled;
+                jacobian
+                    .view_mut((row * n, col * n), (n, n))
+                    .copy_from(&block);
+            }
+        }
+
+        Ok(jacobian)
     }
 }
 
@@ -570,8 +637,13 @@ pub fn solve_hb_system(
     let (x_bar, method) = if hb.is_linear() {
         (solve_linear_hb(hb)?, HbMethod::Linear)
     } else {
-        let _ = options;
-        unimplemented!("nonlinear harmonic balance is implemented in the next commit")
+        let method = solve_nonlinear_hb(hb, &options.newton)?;
+        let x_bar = method
+            .final_newton()
+            .expect("nonlinear HB ends with a Newton solution")
+            .x
+            .clone();
+        (x_bar, method)
     };
 
     let states = hb.to_time_domain(&x_bar);
@@ -659,6 +731,56 @@ fn solve_linear_hb(hb: &HbSystem) -> Result<DVector<f64>, HbError> {
     }
 
     Ok(x_bar)
+}
+
+/// nonlinear HB: direct Newton from `X̄ = 0`, then source stepping `λ B̄` if needed
+fn solve_nonlinear_hb(hb: &HbSystem, options: &NewtonOptions) -> Result<HbMethod, HbError> {
+    let n = hb.samples();
+    let dim = hb.layout.len() * n;
+    let a = hb.linear_matrix();
+    let zero = DVector::zeros(dim);
+
+    let mut voltage_unknown = Vec::with_capacity(dim);
+    for unknown in hb.layout.unknowns() {
+        let is_voltage = matches!(unknown.kind, UnknownKind::NodeVoltage(_));
+        voltage_unknown.extend(std::iter::repeat_n(is_voltage, n));
+    }
+
+    let solve_at = |scale: f64, initial: &DVector<f64>| {
+        let r = &hb.b_bar * scale;
+        solve_newton_system(
+            &a,
+            &r,
+            initial,
+            &voltage_unknown,
+            options,
+            |x_bar| hb.f_bar(x_bar),
+            |x_bar| hb.df_bar_dx_bar(x_bar),
+        )
+    };
+
+    let direct = match solve_at(1.0, &zero) {
+        Ok(solution) => return Ok(HbMethod::Newton(solution)),
+        Err(error) => error,
+    };
+
+    tracing::debug!(%direct, "direct HB Newton failed; stepping the sources");
+
+    let off = NewtonSolution {
+        x: zero,
+        iterations: Vec::new(),
+        jacobian: a.clone(),
+    };
+
+    match advance(0.0, 1.0, off, &SOURCE_STEPPING, |_, to, state| {
+        solve_at(to, &state.x)
+    }) {
+        Ok(stepping) => Ok(HbMethod::SourceStepping { direct, stepping }),
+        Err(stepping) => Err(HbError::SourceStepping(Box::new(SourceSteppingFailure {
+            direct,
+            stepping,
+        }))),
+    }
 }
 
 /// element currents at every DFT sample point

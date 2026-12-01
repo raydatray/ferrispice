@@ -63,11 +63,18 @@ fn run(args: args::Args) -> miette::Result<()> {
     }
 
     let waveform_outputs = args.waveform_outputs();
-    if transient.is_none() && !waveform_outputs.is_empty() {
+    if transient.is_none() && hb.is_none() && !waveform_outputs.is_empty() {
         return Err(miette::miette!(
-            help = "add `.tran tstop tstep` to the netlist to run a transient analysis",
-            "{input_name}: {} writes transient waveforms, but the netlist requests no \
-             transient analysis",
+            help = "add `.tran tstop tstep` or `.hb frequency [harmonics]` to the netlist",
+            "{input_name}: {} writes time-domain waveforms, but the netlist requests neither \
+             transient nor harmonic balance analysis",
+            waveform_outputs.join(" and "),
+        ));
+    }
+    if transient.is_some() && hb.is_some() && !waveform_outputs.is_empty() {
+        return Err(miette::miette!(
+            help = "run separate netlists when exporting waveforms with `--csv` or `--plot`",
+            "{input_name}: {} is ambiguous when the netlist requests both .tran and .hb",
             waveform_outputs.join(" and "),
         ));
     }
@@ -204,7 +211,28 @@ fn run(args: args::Args) -> miette::Result<()> {
             output::print_hb_solution_dump(&hb_system, &solution)?;
         }
 
-        output::print_hb(&circuit, &solution, &[])?;
+        let mut written = Vec::new();
+        if let Some(path) = &args.csv {
+            let columns: Vec<_> = solution.columns().collect();
+            csv::write_csv(path, solution.times(), &columns)
+                .into_diagnostic()
+                .wrap_err_with(|| format!("could not write CSV {:?}", path.display()))?;
+            written.push(path.as_path());
+        }
+        if let Some(path) = &args.plot {
+            let times = solution.times();
+            let series = build_plot_series(times, &plotted, |id| {
+                solution
+                    .node_voltage(id)
+                    .expect("plotted nodes belong to the solved circuit")
+            });
+            plot::write_svg(path, circuit.title(), solution.period(), &series)
+                .map_err(|error| miette::miette!("{error}"))
+                .wrap_err_with(|| format!("could not write plot {:?}", path.display()))?;
+            written.push(path.as_path());
+        }
+
+        output::print_hb(&circuit, &solution, &written)?;
     }
 
     Ok(())

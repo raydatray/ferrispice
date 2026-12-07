@@ -382,7 +382,7 @@ mod tests {
         );
         let output = render(&diagnostic);
         assert!(output.contains("diode.cir"));
-        assert!(output.contains("expected Dname anode cathode; found 2 fields"));
+        assert!(output.contains("expected Dname anode cathode [Is [Vt]]; found 2 fields"));
     }
 
     #[test]

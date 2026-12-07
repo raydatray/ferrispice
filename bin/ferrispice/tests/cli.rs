@@ -180,16 +180,25 @@ fn inspects_a_circuit_containing_a_diode() {
 
 #[test]
 fn malformed_diode_records_render_source_context() {
-    for (text, record) in [
-        ("Diode\nD1 n1\n.end\n", "D1 n1"),
-        ("Diode\nD1 n1 0 model\n.end\n", "D1 n1 0 model"),
+    for (text, record, expected) in [
+        ("Diode\nD1 n1\n.end\n", "D1 n1", "Dname anode cathode"),
+        (
+            "Diode\nD1 n1 0 1e-14 0.025 extra\n.end\n",
+            "D1 n1 0 1e-14 0.025 extra",
+            "Dname anode cathode",
+        ),
+        (
+            "Diode\nD1 n1 0 model\n.end\n",
+            "D1 n1 0 model",
+            "scientific-notation",
+        ),
     ] {
         let input = Input::new(text);
         let output = run(&[input.path.as_os_str()]);
         assert!(!output.status.success(), "{text:?}");
         assert!(output.stdout.is_empty(), "{text:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
-        assert!(stderr.contains("Dname anode cathode"), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
         assert!(stderr.contains(record), "{stderr}");
         assert!(stderr.contains("input with spaces.cir"), "{stderr}");
     }

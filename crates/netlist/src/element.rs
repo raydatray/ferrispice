@@ -1,5 +1,5 @@
 use crate::number::parse_number;
-use crate::scan::{RawElement, require_fields};
+use crate::scan::{RawElement, require_field_range, require_fields};
 use crate::{ParseError, ParseErrorKind, ParsedElement, ParsedKind, ParsedWaveform};
 
 #[derive(Clone, Copy)]
@@ -83,8 +83,17 @@ pub(crate) fn parse_element(record: RawElement<'_>) -> Result<ParsedElement, Par
             }
         }
         Family::Diode => {
-            require_fields(&record.tokens, 3, "Dname anode cathode")?;
-            ParsedKind::Diode
+            require_field_range(&record.tokens, 3, 5, "Dname anode cathode [Is [Vt]]")?;
+            let parameter = |index: usize| -> Result<Option<f64>, ParseError> {
+                match record.tokens.get(index) {
+                    Some(token) => Ok(Some(parse_number(token.text, token.location, token.span)?)),
+                    None => Ok(None),
+                }
+            };
+            ParsedKind::Diode {
+                saturation_current: parameter(3)?,
+                thermal_voltage: parameter(4)?,
+            }
         }
     };
 

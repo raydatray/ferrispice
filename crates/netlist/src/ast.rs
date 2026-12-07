@@ -86,7 +86,10 @@ pub enum ParsedKind {
         gain: f64,
     },
     /// `positive` is the anode and `negative` is the cathode
-    Diode,
+    Diode {
+        saturation_current: Option<f64>,
+        thermal_voltage: Option<f64>,
+    },
 }
 
 /// the value of an independent source over time, as written in the netlist

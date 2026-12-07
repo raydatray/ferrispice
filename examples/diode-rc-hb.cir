@@ -1,0 +1,7 @@
+* diode-RC parallel circuit (Deliverable 4)
+I1 0 1 COS 10m 1kHz
+D1 1 0 1e-14
+R1 1 0 1k
+C1 1 0 1u
+.hb 1kHz 20
+.end

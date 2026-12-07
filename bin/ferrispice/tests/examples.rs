@@ -89,6 +89,9 @@ const NONLINEAR: &[(&str, &[(&str, f64)])] = &[
 /// `check_transient`
 const TRANSIENT: &[&str] = &["half-wave-rectifier.cir", "rc-lowpass.cir", "rl-cos.cir"];
 
+/// examples that request `.hb`; each is checked from its CSV by `check_hb`
+const HARMONIC_BALANCE: &[&str] = &["diode-rc-hb.cir", "rc-hb.cir"];
+
 fn examples() -> impl Iterator<Item = (&'static str, &'static str, &'static [(&'static str, f64)])>
 {
     LINEAR
@@ -184,6 +187,7 @@ fn every_example_is_documented_and_every_file_is_checked() {
     let mut checked: Vec<_> = examples()
         .map(|(file, _, _)| file)
         .chain(TRANSIENT.iter().copied())
+        .chain(HARMONIC_BALANCE.iter().copied())
         .map(str::to_owned)
         .collect();
     checked.sort();
@@ -400,5 +404,123 @@ fn transient_examples_accept_every_inspection_flag() {
                 );
             }
         }
+    }
+}
+
+fn check_hb(file: &str, header: &[String], rows: &[Vec<f64>]) {
+    let time = column(header, rows, "time");
+
+    match file {
+        "diode-rc-hb.cir" => {
+            assert_eq!(header, ["time", "V(1)"]);
+            assert_eq!(time.len(), 41);
+            let v1 = column(header, rows, "V(1)");
+            for (index, expected) in [
+                (0, -0.195986),
+                (5, 0.684208),
+                (10, 0.625280),
+                (20, -0.869252),
+                (29, -2.156651),
+                (40, -0.448725),
+            ] {
+                assert!(
+                    (v1[index] - expected).abs() < 1e-5,
+                    "sample {index} (t = {}): {} vs {expected}",
+                    time[index],
+                    v1[index]
+                );
+            }
+        }
+        "rc-hb.cir" => {
+            assert_eq!(header, ["time", "V(in)", "V(out)", "I(Vin)"]);
+            assert_eq!(time.len(), 7);
+            let out = column(header, rows, "V(out)");
+            let w = std::f64::consts::TAU * 1000.0;
+            let wrc = w * 1e3 * 1e-6;
+            let denom = 1.0 + wrc * wrc;
+            let a1 = 2.0 / denom;
+            let b1 = 2.0 * wrc / denom;
+            for (&t, &v) in time.iter().zip(&out) {
+                let expected = a1 * (w * t).cos() + b1 * (w * t).sin();
+                assert!((v - expected).abs() < 1e-12, "t = {t}: {v} vs {expected}");
+            }
+        }
+        other => panic!("no HB check for {other}"),
+    }
+}
+
+#[test]
+fn every_hb_example_reproduces_its_reference_waveforms() {
+    for file in HARMONIC_BALANCE {
+        let scratch = Scratch::new(file);
+        let csv = scratch.0.join("hb.csv");
+        let svg = scratch.0.join("hb.svg");
+        let output = Command::new(env!("CARGO_BIN_EXE_ferrispice"))
+            .current_dir(workspace())
+            .arg(format!("examples/{file}"))
+            .arg("--csv")
+            .arg(&csv)
+            .arg("--plot")
+            .arg(&svg)
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{file}: {output:?}");
+        let stdout = output_text(output.stdout);
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line == "harmonic balance analysis"),
+            "{file}\n{stdout}"
+        );
+        assert!(std::fs::read_to_string(&svg).unwrap().starts_with("<svg"));
+
+        let text = std::fs::read_to_string(&csv).unwrap();
+        let mut lines = text.lines();
+        let header: Vec<String> = lines
+            .next()
+            .unwrap()
+            .split(',')
+            .map(str::to_owned)
+            .collect();
+        let rows: Vec<Vec<f64>> = lines
+            .map(|line| {
+                line.split(',')
+                    .map(|value| value.parse().unwrap())
+                    .collect()
+            })
+            .collect();
+        check_hb(file, &header, &rows);
+    }
+}
+
+#[test]
+fn hb_examples_accept_dump_hb_harmonics_and_trace_flags() {
+    for file in HARMONIC_BALANCE {
+        let output = Command::new(env!("CARGO_BIN_EXE_ferrispice"))
+            .current_dir(workspace())
+            .arg(format!("examples/{file}"))
+            .args(["--harmonics", "3", "--dump-hb", "--trace-newton"])
+            .env("RUST_LOG", "off")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{file}: {output:?}");
+        let stdout = output_text(output.stdout);
+        assert!(
+            stdout.contains("Harmonic balance system"),
+            "{file}\n{stdout}"
+        );
+        assert!(
+            stdout.contains("Harmonic balance vectors"),
+            "{file}\n{stdout}"
+        );
+        assert!(
+            stdout.contains("Harmonic balance Newton trace"),
+            "{file}\n{stdout}"
+        );
+        assert!(
+            stdout.contains("harmonic balance analysis"),
+            "{file}\n{stdout}"
+        );
     }
 }

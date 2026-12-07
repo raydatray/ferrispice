@@ -122,7 +122,39 @@ pub fn solve_newton(
     options: &NewtonOptions,
 ) -> Result<NewtonSolution, NewtonError> {
     let NewtonProblem { system, a, r } = *problem;
-    let unknowns = system.layout.len();
+
+    // unknown i is a voltage or a current; row i is a KCL (current) equation
+    // for a node voltage and a branch (voltage) equation for a branch current
+    let voltage_unknown: Vec<_> = system
+        .layout
+        .unknowns()
+        .iter()
+        .map(|unknown| matches!(unknown.kind, UnknownKind::NodeVoltage(_)))
+        .collect();
+
+    solve_newton_system(
+        a,
+        r,
+        initial,
+        &voltage_unknown,
+        options,
+        |x| system.f(x),
+        |x| system.df_dx(x),
+    )
+}
+
+/// shared Newton-Raphson core for `A x + F(x) - r = 0`, used by both
+/// time-domain MNA solves (DC / backward Euler) and frequency-domain HB
+pub(crate) fn solve_newton_system(
+    a: &DMatrix<f64>,
+    r: &DVector<f64>,
+    initial: &DVector<f64>,
+    voltage_unknown: &[bool],
+    options: &NewtonOptions,
+    mut eval_f: impl FnMut(&DVector<f64>) -> Result<DVector<f64>, DeviceError>,
+    mut eval_df_dx: impl FnMut(&DVector<f64>) -> Result<DMatrix<f64>, DeviceError>,
+) -> Result<NewtonSolution, NewtonError> {
+    let unknowns = voltage_unknown.len();
     let mut iterations = Vec::new();
 
     if a.shape() != (unknowns, unknowns) || r.len() != unknowns || initial.len() != unknowns {
@@ -134,23 +166,14 @@ pub fn solve_newton(
 
     let _span = tracing::debug_span!("solve_newton", unknowns).entered();
 
-    // unknown i is a voltage or a current; row i is a KCL (current) equation
-    // for a node voltage and a branch (voltage) equation for a branch current
-    let voltage_unknown: Vec<_> = system
-        .layout
-        .unknowns()
-        .iter()
-        .map(|unknown| matches!(unknown.kind, UnknownKind::NodeVoltage(_)))
-        .collect();
-
     let mut x = initial.clone();
-    let mut f = match system.f(&x) {
+    let mut f = match eval_f(&x) {
         Ok(f) => f,
         Err(cause) => return Err(device(1, cause, iterations)),
     };
 
     for iteration in 1..=options.max_iterations {
-        let jacobian = match system.df_dx(&x) {
+        let jacobian = match eval_df_dx(&x) {
             Ok(df_dx) => a + df_dx,
             Err(cause) => return Err(device(iteration, cause, iterations)),
         };
@@ -175,21 +198,20 @@ pub fn solve_newton(
             ));
         }
 
-        let f_next = match system.f(&next) {
+        let f_next = match eval_f(&next) {
             Ok(f) => f,
             Err(cause) => return Err(device(iteration, cause, iterations)),
         };
         let residual_next = a * &next + &f_next - r;
 
-        let (worst_unknown, updates_converged) =
-            check_updates(&x, &next, &voltage_unknown, options);
+        let (worst_unknown, updates_converged) = check_updates(&x, &next, voltage_unknown, options);
         let residuals_converged = check_residuals(
             a,
             &next,
             &f_next,
             r,
             &residual_next,
-            &voltage_unknown,
+            voltage_unknown,
             options,
         );
 
@@ -214,7 +236,7 @@ pub fn solve_newton(
         });
 
         if updates_converged && residuals_converged {
-            let jacobian = match system.df_dx(&next) {
+            let jacobian = match eval_df_dx(&next) {
                 Ok(df_dx) => a + df_dx,
                 Err(cause) => return Err(device(iteration, cause, iterations)),
             };

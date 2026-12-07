@@ -1,5 +1,8 @@
 use crate::{ByteSpan, NetlistPosition};
 
+/// default harmonic count for `.hb frequency` when harmonics is omitted
+pub const DEFAULT_HB_HARMONICS: usize = 3;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParsedNetlist {
     pub title: String,
@@ -18,7 +21,18 @@ impl ParsedNetlist {
     pub fn transient_request(&self) -> Option<(f64, f64)> {
         self.analyses.iter().find_map(|request| match request.kind {
             Analysis::Tran { stop, step } => Some((stop, step)),
-            Analysis::Dc => None,
+            Analysis::Dc | Analysis::Hb { .. } => None,
+        })
+    }
+
+    /// `(frequency, harmonics)` of the `.hb` record, if there is one
+    pub fn hb_request(&self) -> Option<(f64, usize)> {
+        self.analyses.iter().find_map(|request| match request.kind {
+            Analysis::Hb {
+                frequency,
+                harmonics,
+            } => Some((frequency, harmonics)),
+            Analysis::Dc | Analysis::Tran { .. } => None,
         })
     }
 }
@@ -30,6 +44,11 @@ pub enum Analysis {
     Tran {
         stop: f64,
         step: f64,
+    },
+    /// `.hb frequency [harmonics]`
+    Hb {
+        frequency: f64,
+        harmonics: usize,
     },
 }
 

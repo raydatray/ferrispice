@@ -1,7 +1,9 @@
 use crate::element::parse_element;
 use crate::number::parse_number;
 use crate::scan::{RawRecord, scan};
-use crate::{Analysis, AnalysisRequest, ParseError, ParseErrorKind, ParsedNetlist};
+use crate::{
+    Analysis, AnalysisRequest, DEFAULT_HB_HARMONICS, ParseError, ParseErrorKind, ParsedNetlist,
+};
 
 pub fn parse(text: &str) -> Result<ParsedNetlist, ParseError> {
     let _span = tracing::debug_span!("parse_netlist", bytes = text.len()).entered();
@@ -46,6 +48,38 @@ pub fn parse(text: &str) -> Result<ParsedNetlist, ParseError> {
                     span,
                 });
             }
+            RawRecord::Hb(location, span, tokens) => {
+                if let Some(first) = analyses
+                    .iter()
+                    .find(|request| matches!(request.kind, Analysis::Hb { .. }))
+                {
+                    return Err(ParseError::new(
+                        location,
+                        span,
+                        ParseErrorKind::DuplicateHarmonicBalance {
+                            first: first.location,
+                        },
+                    ));
+                }
+
+                let freq_token = tokens[1];
+                let frequency =
+                    parse_number(freq_token.text, freq_token.location, freq_token.span)?;
+
+                let harmonics = match tokens.get(2) {
+                    Some(token) => parse_harmonic_count(token.text, token.location, token.span)?,
+                    None => DEFAULT_HB_HARMONICS,
+                };
+
+                analyses.push(AnalysisRequest {
+                    kind: Analysis::Hb {
+                        frequency,
+                        harmonics,
+                    },
+                    location,
+                    span,
+                });
+            }
             RawRecord::Element(record) => elements.push(parse_element(record)?),
         }
     }
@@ -61,4 +95,25 @@ pub fn parse(text: &str) -> Result<ParsedNetlist, ParseError> {
         elements,
         analyses,
     })
+}
+
+fn parse_harmonic_count(
+    text: &str,
+    location: crate::NetlistPosition,
+    span: crate::ByteSpan,
+) -> Result<usize, ParseError> {
+    if !text.is_empty()
+        && text.bytes().all(|byte| byte.is_ascii_digit())
+        && let Ok(count) = text.parse::<usize>()
+    {
+        return Ok(count);
+    }
+
+    Err(ParseError::new(
+        location,
+        span,
+        ParseErrorKind::InvalidHarmonicCount {
+            value: text.to_owned(),
+        },
+    ))
 }

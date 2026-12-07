@@ -48,6 +48,12 @@ pub enum ParseErrorKind {
     #[error("a second .tran record; the first is at {first}")]
     DuplicateTransient { first: NetlistPosition },
 
+    #[error("a second .hb record; the first is at {first}")]
+    DuplicateHarmonicBalance { first: NetlistPosition },
+
+    #[error("expected a non-negative integer harmonic count, found {value:?}")]
+    InvalidHarmonicCount { value: String },
+
     #[error("expected the source mode DC, COS, or SIN, found {found:?}")]
     UnknownSourceMode { found: String },
 

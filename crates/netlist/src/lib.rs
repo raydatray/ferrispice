@@ -9,7 +9,8 @@ mod span;
 mod token;
 
 pub use ast::{
-    Analysis, AnalysisRequest, ParsedElement, ParsedKind, ParsedNetlist, ParsedWaveform,
+    Analysis, AnalysisRequest, DEFAULT_HB_HARMONICS, ParsedElement, ParsedKind, ParsedNetlist,
+    ParsedWaveform,
 };
 pub use error::{ParseError, ParseErrorKind};
 pub use parser::parse;

@@ -1,0 +1,7 @@
+RC low-pass filter (harmonic balance)
+* Vin = 2 cos(2*pi*1000*t), R = 1 kOhm, C = 1 uF => omega*R*C = 2*pi
+Vin in 0 COS 2 1kHz
+R1 in out 1k
+C1 out 0 1u
+.hb 1kHz 3
+.end

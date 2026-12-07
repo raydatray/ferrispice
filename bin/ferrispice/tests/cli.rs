@@ -1376,9 +1376,98 @@ fn help_documents_the_transient_options_and_argument_order() {
         "--csv <path>",
         "--plot <path>",
         "--plot-nodes <nodes>",
+        "--dump-hb",
+        "--harmonics <count>",
         ".tran tstop tstep",
+        ".hb frequency [harmonics]",
         "the reverse of standard SPICE's .tran tstep tstop",
     ] {
         assert!(words.contains(expected), "{expected}\n{text}");
     }
+}
+
+const DELIVERABLE_4: &str = "* diode-RC parallel circuit (Deliverable 4)
+I1 0 1 COS 10m 1kHz
+D1 1 0 1e-14
+R1 1 0 1k
+C1 1 0 1u
+.hb 1kHz 20
+.end
+";
+
+#[test]
+fn dump_hb_and_harmonics_override_work_and_validate_usage() {
+    let input = Input::new(DELIVERABLE_4);
+    let output = run(&[
+        input.path.as_os_str(),
+        OsStr::new("--harmonics"),
+        OsStr::new("3"),
+        OsStr::new("--dump-hb"),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = output_text(output.stdout);
+    for expected in [
+        "Harmonic balance system",
+        "Ḡ X̄ + C̄ X̄ + F̄(X̄) = B̄",
+        "C̄ (ω = 6283.19 rad/s)",
+        "ω(1e-6)",
+        "-ω(1e-6)",
+        "ω(3e-6)",
+        "-ω(3e-6)",
+        "V(1)[DC]",
+        "V(1)[cos 1]",
+        "V(1)[sin 3]",
+        "Harmonic balance vectors",
+        "X̄*",
+        "F̄(X̄*)",
+        "3 harmonics, 7 time samples",
+    ] {
+        assert!(stdout.contains(expected), "missing {expected}\n{stdout}");
+    }
+
+    // --harmonics 0 is rejected
+    let output = run(&[
+        input.path.as_os_str(),
+        OsStr::new("--harmonics"),
+        OsStr::new("0"),
+    ]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("--harmonics must be at least 1"),
+        "{stderr}"
+    );
+
+    // --dump-hb and --harmonics require .hb
+    let divider = Input::new(DIVIDER);
+    let output = run(&[divider.path.as_os_str(), OsStr::new("--dump-hb")]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("require a harmonic balance analysis"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn hb_diagnostics_highlight_incommensurate_and_out_of_range_sources() {
+    let text = "Bad freq\nI1 0 1 COS 1m 1.5kHz\nR1 1 0 1k\n.hb 1kHz 3\n.end\n";
+    let input = Input::new(text);
+    let output = run(&[input.path.as_os_str()]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("harmonic balance analysis failed"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("I1 0 1 COS 1m 1.5kHz"), "{stderr}");
+    assert!(stderr.contains("not an integer multiple"), "{stderr}");
+
+    let text = "Out of range\nI1 0 1 COS 1m 5kHz\nR1 1 0 1k\n.hb 1kHz 3\n.end\n";
+    let input = Input::new(text);
+    let output = run(&[input.path.as_os_str()]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("--harmonics 5"), "{stderr}");
+    assert!(stderr.contains("I1 0 1 COS 1m 5kHz"), "{stderr}");
 }

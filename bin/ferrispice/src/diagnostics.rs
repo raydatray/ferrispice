@@ -217,6 +217,10 @@ impl NetlistDiagnostic {
                          COS amplitude frequency, or SIN amplitude frequency"
                             .to_owned(),
                     ),
+                    ParseErrorKind::InvalidHarmonicCount { .. } => Some(
+                        ".hb harmonic count must be a plain positive integer such as 3 or 20"
+                            .to_owned(),
+                    ),
                     _ => None,
                 };
                 (Some(error.span), error.kind.to_string(), None, help)
@@ -239,9 +243,16 @@ impl NetlistDiagnostic {
                         .to_owned(),
                 ),
             ),
-            NetlistCause::Circuit(CircuitError::HarmonicBalance(error)) => {
-                (Some(error.span), error.kind.to_string(), None, None)
-            }
+            NetlistCause::Circuit(CircuitError::HarmonicBalance(error)) => (
+                Some(error.span),
+                error.kind.to_string(),
+                None,
+                Some(
+                    ".hb takes a positive fundamental frequency and an optional harmonic count \
+                     (>= 1): .hb frequency [harmonics]"
+                        .to_owned(),
+                ),
+            ),
             NetlistCause::Circuit(CircuitError::MissingGround) => (
                 None,
                 String::new(),
@@ -438,5 +449,25 @@ mod tests {
         );
         assert!(output.contains("subdividing it stopped"), "{output}");
         assert!(output.contains("smaller .tran step"), "{output}");
+    }
+
+    #[test]
+    fn renders_invalid_hb_requests_and_harmonic_counts_with_help() {
+        let text = "HB\nR1 a 0 1\n.hb 1k 0\n.end\n";
+        let parsed = ferrispice_netlist::parse(text).unwrap();
+        let error = ferrispice_circuit::compile(&parsed).unwrap_err();
+        let diagnostic = NetlistDiagnostic::new(error.into(), "hb.cir".into(), text.into());
+        let output = render(&diagnostic);
+        assert!(
+            output.contains("harmonic count must be at least 1"),
+            "{output}"
+        );
+        assert!(output.contains(".hb frequency [harmonics]"), "{output}");
+
+        let text = "HB\nR1 a 0 1\n.hb 1k 1.5\n.end\n";
+        let error = ferrispice_netlist::parse(text).unwrap_err();
+        let diagnostic = NetlistDiagnostic::new(error.into(), "hb.cir".into(), text.into());
+        let output = render(&diagnostic);
+        assert!(output.contains("plain positive integer"), "{output}");
     }
 }

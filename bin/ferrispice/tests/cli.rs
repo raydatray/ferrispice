@@ -1233,11 +1233,15 @@ fn transient_outputs_without_tran_are_command_errors() {
     let words = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         words.contains(
-            "--csv writes transient waveforms, but the netlist requests no transient analysis"
+            "--csv writes time-domain waveforms, but the netlist requests neither transient \
+             nor harmonic balance analysis"
         ),
         "{stderr}"
     );
-    assert!(words.contains("add `.tran tstop tstep`"), "{stderr}");
+    assert!(
+        words.contains("add `.tran tstop tstep` or `.hb frequency [harmonics]`"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -1342,7 +1346,7 @@ fn plot_flags_need_a_transient_and_a_plot() {
     assert!(!svg.exists());
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.contains("--plot writes transient waveforms"),
+        stderr.contains("--plot writes time-domain waveforms"),
         "{stderr}"
     );
 
@@ -1396,6 +1400,44 @@ C1 1 0 1u
 ";
 
 #[test]
+fn runs_harmonic_balance_prints_summary_and_writes_csv_and_svg() {
+    let input = Input::new(DELIVERABLE_4);
+    let csv = input.directory.join("d4.csv");
+    let svg = input.directory.join("d4.svg");
+    let output = run(&[
+        input.path.as_os_str(),
+        OsStr::new("--csv"),
+        csv.as_os_str(),
+        OsStr::new("--plot"),
+        svg.as_os_str(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = output_text(output.stdout);
+    assert!(stdout.contains("harmonic balance analysis"), "{stdout}");
+    assert!(stdout.contains("f0 = 1 kHz"), "{stdout}");
+    assert!(stdout.contains("20 harmonics, 41 time samples"), "{stdout}");
+    assert!(stdout.contains("V(1)"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("wrote {}", csv.display())),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("wrote {}", svg.display())),
+        "{stdout}"
+    );
+
+    let (header, rows) = read_csv(&csv);
+    assert_eq!(header, ["time", "V(1)"]);
+    assert_eq!(rows.len(), 41);
+    assert!((rows[0][1] - (-0.195986)).abs() < 1e-5);
+    assert!((rows[5][1] - 0.684208).abs() < 1e-5);
+
+    let plot = std::fs::read_to_string(&svg).unwrap();
+    assert!(plot.starts_with("<svg"), "{plot}");
+    assert!(plot.contains("V(1)"), "{plot}");
+}
+
+#[test]
 fn dump_hb_and_harmonics_override_work_and_validate_usage() {
     let input = Input::new(DELIVERABLE_4);
     let output = run(&[
@@ -1445,6 +1487,31 @@ fn dump_hb_and_harmonics_override_work_and_validate_usage() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
         stderr.contains("require a harmonic balance analysis"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn combined_tran_and_hb_run_together_and_reject_ambiguous_outputs() {
+    let text = "Combined\nI1 0 1 COS 10m 1kHz\nD1 1 0 1e-14\nR1 1 0 1k\nC1 1 0 1u\n.tran 1m 0.1m\n.hb 1kHz 5\n.end\n";
+    let input = Input::new(text);
+
+    let output = run(&[input.path.as_os_str()]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = output_text(output.stdout);
+    assert!(
+        stdout.contains("transient analysis (backward Euler)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("harmonic balance analysis"), "{stdout}");
+
+    let csv = input.directory.join("ambiguous.csv");
+    let output = run(&[input.path.as_os_str(), OsStr::new("--csv"), csv.as_os_str()]);
+    assert!(!output.status.success());
+    assert!(!csv.exists());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("ambiguous when the netlist requests both .tran and .hb"),
         "{stderr}"
     );
 }

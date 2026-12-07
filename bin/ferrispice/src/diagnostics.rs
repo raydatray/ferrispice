@@ -2,8 +2,8 @@ use ferrispice_circuit::{Circuit, CircuitError, ElementErrorKind};
 use ferrispice_mna::AssemblyError;
 use ferrispice_netlist::{ByteSpan, ParseError, ParseErrorKind};
 use ferrispice_solver::{
-    DcError, NewtonError, NewtonErrorKind, SolveError, SourceSteppingFailure, TransientError,
-    TransientStepFailure,
+    DcError, HbError, NewtonError, NewtonErrorKind, SolveError, SourceSteppingFailure,
+    TransientError, TransientStepFailure,
 };
 use miette::{Diagnostic, NamedSource, SourceSpan};
 use thiserror::Error;
@@ -179,6 +179,98 @@ pub(crate) fn transient(
         input_name,
         time,
         cause,
+        span,
+        label,
+        help,
+    })
+}
+
+/// a harmonic balance failure with optional source span (offending source or diode)
+#[derive(Debug, Error, Diagnostic)]
+#[error("{input_name}: harmonic balance analysis failed")]
+struct HbDiagnostic {
+    input_name: String,
+    #[source]
+    cause: HbError,
+    #[source_code]
+    input: NamedSource<String>,
+    #[label("{label}")]
+    span: Option<SourceSpan>,
+    label: String,
+    #[help]
+    help: String,
+}
+
+pub(crate) fn hb(
+    error: HbError,
+    circuit: &Circuit,
+    input_name: String,
+    contents: String,
+) -> miette::Report {
+    if let HbError::Assembly(error) = error {
+        return report(error, input_name, contents);
+    }
+
+    let (span, label, help) = match &error {
+        HbError::Assembly(_) => unreachable!(),
+        HbError::IncommensurateFrequency {
+            element,
+            source_frequency,
+            fundamental,
+            ..
+        } => (
+            circuit.element(*element).map(|el| source_span(el.span)),
+            format!("{source_frequency} Hz is not an integer multiple of {fundamental} Hz"),
+            "single-tone harmonic balance represents frequencies k * f0; \
+             choose a fundamental frequency f0 that divides every periodic source"
+                .to_owned(),
+        ),
+        HbError::HarmonicOutOfRange {
+            element,
+            harmonic,
+            max_harmonics,
+            ..
+        } => (
+            circuit.element(*element).map(|el| source_span(el.span)),
+            format!("harmonic {harmonic} exceeds limit {max_harmonics}"),
+            format!(
+                "increase the harmonic count to at least {harmonic} in `.hb` or with \
+                 `--harmonics {harmonic}`"
+            ),
+        ),
+        HbError::Singular { harmonic, .. } => {
+            let which = if *harmonic == 0 {
+                "harmonic 0 (DC)".to_owned()
+            } else {
+                format!("harmonic {harmonic}")
+            };
+            (
+                None,
+                String::new(),
+                format!(
+                    "{which} does not determine every unknown. a node connected only through \
+                     capacitors makes the DC block singular; loops of voltage sources or \
+                     current sources in series can also cause this."
+                ),
+            )
+        }
+        HbError::SourceStepping(cause) => {
+            let (span, label) = failed_device(cause.stepping.last_failure(), circuit);
+            (
+                span,
+                label,
+                "Newton-Raphson did not converge from X̄ = 0, and ramping B̄ from zero could \
+                 not reach full strength. try more harmonics (`--harmonics`), or check for \
+                 a floating subcircuit or current forced backwards through a diode."
+                    .to_owned(),
+            )
+        }
+    };
+
+    miette::Report::new(HbDiagnostic {
+        input: NamedSource::new(input_name.clone(), contents),
+        input_name,
+        cause: error,
         span,
         label,
         help,

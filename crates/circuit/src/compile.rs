@@ -236,8 +236,7 @@ fn resolve_kind(element: &ParsedElement, registry: &Registry) -> Result<ElementK
             control: registry.controller_id(element, control)?,
             gain: *gain,
         },
-        // the netlist has no diode parameters; every diode uses the defaults
-        ParsedKind::Diode => ElementKind::Diode {
+        ParsedKind::Diode { .. } => ElementKind::Diode {
             saturation_current: DEFAULT_SATURATION_CURRENT,
             thermal_voltage: DEFAULT_THERMAL_VOLTAGE,
         },

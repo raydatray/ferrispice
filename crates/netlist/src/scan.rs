@@ -126,7 +126,16 @@ pub(crate) fn require_fields(
     count: usize,
     expected: &'static str,
 ) -> Result<(), ParseError> {
-    if tokens.len() != count {
+    require_field_range(tokens, count, count, expected)
+}
+
+pub(crate) fn require_field_range(
+    tokens: &[Token<'_>],
+    min: usize,
+    max: usize,
+    expected: &'static str,
+) -> Result<(), ParseError> {
+    if !(min..=max).contains(&tokens.len()) {
         return Err(ParseError::new(
             tokens[0].location,
             record_byte_span(tokens),

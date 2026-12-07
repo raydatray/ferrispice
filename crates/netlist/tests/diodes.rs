@@ -14,7 +14,13 @@ fn parses_the_handout_diode_circuit() {
     assert_eq!(diode.name, "D1");
     assert_eq!(diode.positive, "n1");
     assert_eq!(diode.negative, "n2");
-    assert_eq!(diode.kind, ParsedKind::Diode);
+    assert_eq!(
+        diode.kind,
+        ParsedKind::Diode {
+            saturation_current: None,
+            thermal_voltage: None,
+        }
+    );
     assert_eq!(diode.location, NetlistPosition::new(3, 1));
 
     // a bare prefix is a complete element name
@@ -34,7 +40,13 @@ fn diode_prefix_is_case_insensitive_and_keeps_terminal_order() {
         .elements
         .iter()
         .map(|element| {
-            assert_eq!(element.kind, ParsedKind::Diode);
+            assert_eq!(
+                element.kind,
+                ParsedKind::Diode {
+                    saturation_current: None,
+                    thermal_voltage: None,
+                }
+            );
             (
                 element.name.as_str(),
                 element.positive.as_str(),
@@ -50,8 +62,29 @@ fn diode_prefix_is_case_insensitive_and_keeps_terminal_order() {
 }
 
 #[test]
-fn diode_records_have_exactly_two_nodes() {
-    for (record, found) in [("D1 a", 2), ("D1 a 0 model", 4), ("D1 a 0 1e-14 0.025", 5)] {
+fn diode_records_accept_optional_is_and_vt_parameters() {
+    let text = "Title\nD1 a 0 1e-14\nD2 a 0 10f 25mV\n.end";
+    let parsed = parse(text).unwrap();
+
+    assert_eq!(
+        parsed.elements[0].kind,
+        ParsedKind::Diode {
+            saturation_current: Some(1e-14),
+            thermal_voltage: None,
+        }
+    );
+    assert_eq!(
+        parsed.elements[1].kind,
+        ParsedKind::Diode {
+            saturation_current: Some(1e-14),
+            thermal_voltage: Some(0.025),
+        }
+    );
+}
+
+#[test]
+fn diode_records_reject_wrong_field_counts_and_bad_parameters() {
+    for (record, found) in [("D1 a", 2), ("D1 a 0 1e-14 0.025 extra", 6)] {
         let text = format!("Title\n{record}\n.end");
         let error = parse(&text).unwrap_err();
 
@@ -59,12 +92,22 @@ fn diode_records_have_exactly_two_nodes() {
         assert_eq!(
             error.kind,
             ParseErrorKind::WrongFieldCount {
-                expected: "Dname anode cathode",
+                expected: "Dname anode cathode [Is [Vt]]",
                 found,
             }
         );
         assert_eq!(&text[error.span.range()], record);
     }
+
+    let text = "Title\nD1 a 0 model\n.end";
+    let error = parse(text).unwrap_err();
+    assert_eq!(&text[error.span.range()], "model");
+    assert_eq!(
+        error.kind,
+        ParseErrorKind::InvalidNumber {
+            value: "model".to_owned(),
+        }
+    );
 }
 
 #[test]

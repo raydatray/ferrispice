@@ -1,7 +1,5 @@
 use std::path::Path;
 
-use ferrispice_circuit::Node;
-use ferrispice_solver::TransientSolution;
 use plotters::prelude::*;
 
 /// line colors, distinct on a white background
@@ -18,16 +16,17 @@ const COLORS: [RGBColor; 6] = [
 /// waveforms smooth; the SVG scales to any display size
 const SIZE: (u32, u32) = (1600, 960);
 
-/// write an SVG of `nodes`' voltages against time, titled
+/// write an SVG of node voltages against time, titled
 /// `Node voltages: <title>`, with a legend in the lower left
 ///
-/// parent directories are created. Text is emitted as SVG `<text>`, so no
-/// fonts are needed to draw it
+/// `x_max` sets the upper end of the time axis (e.g. `stop` for transient,
+/// `period` for harmonic balance). parent directories are created. text is
+/// emitted as SVG `<text>`, so no fonts are needed to draw it
 pub(crate) fn write_svg(
     path: &Path,
     title: &str,
-    solution: &TransientSolution,
-    nodes: &[&Node],
+    x_max: f64,
+    series: &[(&str, Vec<(f64, f64)>)],
 ) -> Result<(), String> {
     if let Some(parent) = path
         .parent()
@@ -36,20 +35,7 @@ pub(crate) fn write_svg(
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
 
-    let times = solution.times();
-    let series: Vec<(&str, Vec<(f64, f64)>)> = nodes
-        .iter()
-        .map(|node| {
-            let voltages = solution
-                .node_voltage(node.id)
-                .expect("plotted nodes belong to the solved circuit");
-            let points = times.iter().copied().zip(voltages).collect();
-            (node.name.as_str(), points)
-        })
-        .collect();
-
-    let (low, high) = voltage_range(&series);
-    let stop = times.last().copied().unwrap_or(0.0);
+    let (low, high) = voltage_range(series);
 
     let root = SVGBackend::new(path, SIZE).into_drawing_area();
     let error = |error: DrawingAreaErrorKind<_>| error.to_string();
@@ -60,7 +46,7 @@ pub(crate) fn write_svg(
         .margin(30)
         .x_label_area_size(80)
         .y_label_area_size(110)
-        .build_cartesian_2d(0.0..stop, low..high)
+        .build_cartesian_2d(0.0..x_max, low..high)
         .map_err(error)?;
 
     chart
@@ -75,10 +61,13 @@ pub(crate) fn write_svg(
         .draw()
         .map_err(error)?;
 
-    for (index, (name, points)) in series.into_iter().enumerate() {
+    for (index, (name, points)) in series.iter().enumerate() {
         let color = COLORS[index % COLORS.len()];
         chart
-            .draw_series(LineSeries::new(points, color.stroke_width(3)))
+            .draw_series(LineSeries::new(
+                points.iter().copied(),
+                color.stroke_width(3),
+            ))
             .map_err(error)?
             .label(format!("V({name})"))
             .legend(move |(x, y)| PathElement::new([(x, y), (x + 30, y)], color.stroke_width(3)));

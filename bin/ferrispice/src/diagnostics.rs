@@ -239,6 +239,9 @@ impl NetlistDiagnostic {
                         .to_owned(),
                 ),
             ),
+            NetlistCause::Circuit(CircuitError::HarmonicBalance(error)) => {
+                (Some(error.span), error.kind.to_string(), None, None)
+            }
             NetlistCause::Circuit(CircuitError::MissingGround) => (
                 None,
                 String::new(),
